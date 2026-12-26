@@ -11,110 +11,47 @@ from dotenv import load_dotenv
 import yt_dlp
 
 load_dotenv()
-
 BOT_TOKEN = os.getenv("DISCORD_TOKEN")
 COMMAND_PREFIX = "!"
 EMBED_COLOR = 0x1DB954
+
+# === CHỈ ĐỔI DÒNG NÀY ===
 BOT_STATUS = "/bé bo"
 
-# Tùy chọn: đặt biến môi trường YTDL_PROXY nếu cần proxy Việt Nam
-YTDL_PROXY = os.getenv("YTDL_PROXY")
-
-
-def validate_cookies_file(path="cookies.txt"):
-    """Chỉ dùng cookies.txt nếu đúng định dạng Netscape."""
-    if not os.path.isfile(path):
-        return None
-    try:
-        with open(path, "r", encoding="utf-8", errors="ignore") as f:
-            content = f.read(8192)
-
-        lines = [ln.strip() for ln in content.splitlines() if ln.strip()]
-        if not lines:
-            print("[WARN] cookies.txt rỗng, bỏ qua.")
-            return None
-
-        first = lines[0]
-        if not (
-            first.startswith("# Netscape HTTP Cookie File")
-            or first.startswith("# HTTP Cookie File")
-        ):
-            print(
-                "[WARN] cookies.txt không đúng định dạng Netscape "
-                "(thiếu dòng header). Bỏ qua file này."
-            )
-            return None
-
-        has_cookie_line = any(
-            ("\t" in ln and not ln.startswith("#")) for ln in lines
-        )
-        if not has_cookie_line:
-            print("[WARN] cookies.txt không có dòng cookie hợp lệ, bỏ qua.")
-            return None
-
-        print("[OK] Đã nạp cookies.txt đúng định dạng Netscape.")
-        return path
-    except Exception as e:
-        print(f"[WARN] Không đọc được cookies.txt: {e}")
-        return None
-
-
-VALID_COOKIES_FILE = validate_cookies_file("cookies.txt")
-
-
-def get_ytdl_options():
-    """Tạo options mới mỗi lần extract để tránh thread-safety."""
-    opts = {
-        "format": "bestaudio[ext=m4a]/bestaudio/best[height<=480]/best",
-        "noplaylist": False,
-        "nocheckcertificate": True,
-        "ignoreerrors": False,
-        "quiet": True,
-        "no_warnings": True,
-        "default_search": "ytsearch",
-        "source_address": "0.0.0.0",
-        "geo_bypass": True,
-        "http_headers": {
-            "User-Agent": (
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-                "AppleWebKit/537.36 (KHTML, like Gecko) "
-                "Chrome/124.0.0.0 Safari/537.36"
-            ),
-            "Accept-Language": "en-US,en;q=0.9",
-            "Referer": "https://www.youtube.com/",
-        },
-        "extractor_args": {
-            "youtube": {
-                "player_client": [
-                    "tv",
-                    "ios",
-                    "mweb",
-                    "web_safari",
-                    "android",
-                    "web",
-                ],
-            }
-        },
-        "retries": 5,
-        "fragment_retries": 5,
-        "skip_unavailable_fragments": True,
-    }
-
-    if YTDL_PROXY:
-        opts["proxy"] = YTDL_PROXY
-
-    if VALID_COOKIES_FILE:
-        opts["cookiefile"] = VALID_COOKIES_FILE
-
-    return opts
-
+YTDL_OPTIONS = {
+    "format": "bestaudio/best",
+    "noplaylist": False,
+    "nocheckcertificate": True,
+    "ignoreerrors": False,
+    "quiet": True,
+    "no_warnings": True,
+    "default_search": "ytsearch",
+    "source_address": "0.0.0.0",
+    "http_headers": {
+        "User-Agent": (
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) "
+            "Chrome/124.0.0.0 Safari/537.36"
+        ),
+        "Accept-Language": "en-US,en;q=0.9",
+        "Referer": "https://www.youtube.com/",
+    },
+    "extractor_args": {
+        "youtube": {
+            "skip": ["dash", "hls"],
+            "player_client": ["android", "web"],
+        }
+    },
+    "retries": 5,
+    "fragment_retries": 5,
+    "skip_unavailable_fragments": True,
+}
 
 FFMPEG_OPTIONS = {
     "before_options": (
         "-reconnect 1 "
         "-reconnect_streamed 1 "
         "-reconnect_delay_max 5 "
-        "-nostdin "
         "-hide_banner "
         "-loglevel error"
     ),
@@ -123,6 +60,8 @@ FFMPEG_OPTIONS = {
 
 
 class YTDLSource(discord.PCMVolumeTransformer):
+    ytdl = yt_dlp.YoutubeDL(YTDL_OPTIONS)
+
     def __init__(self, source, *, data, volume=0.5):
         super().__init__(source, volume)
         self.data = data
@@ -134,33 +73,23 @@ class YTDLSource(discord.PCMVolumeTransformer):
 
     @classmethod
     async def from_url(cls, url, *, loop=None):
-        loop = loop or asyncio.get_running_loop()
-
-        def _extract():
-            with yt_dlp.YoutubeDL(get_ytdl_options()) as ydl:
-                return ydl.extract_info(url, download=False)
-
-        data = await loop.run_in_executor(None, _extract)
-
+        loop = loop or asyncio.get_event_loop()
+        data = await loop.run_in_executor(
+            None, lambda: cls.ytdl.extract_info(url, download=False)
+        )
         if data is None:
-            raise ValueError("Không thể lấy thông tin bài hát.")
-
+            raise ValueError("Khong the lay thong tin bai hat.")
         if "entries" in data:
             entries = [e for e in data["entries"] if e]
             if not entries:
-                raise ValueError("Playlist trống.")
+                raise ValueError("Playlist trong.")
             return [cls._make(e) for e in entries]
-
         return [cls._make(data)]
 
     @classmethod
     def _make(cls, data):
-        stream_url = data.get("url")
-        if not stream_url:
-            raise ValueError("Không lấy được link stream audio.")
-
         return cls(
-            discord.FFmpegPCMAudio(stream_url, **FFMPEG_OPTIONS),
+            discord.FFmpegPCMAudio(data["url"], **FFMPEG_OPTIONS),
             data=data,
         )
 
@@ -188,14 +117,11 @@ class MusicPlayer:
     def next(self):
         if self.loop and self.current:
             return self.current
-
         if self.loop_queue and self.current:
             self.queue.append(self.current)
-
         if self.queue:
             self.current = self.queue.popleft()
             return self.current
-
         self.current = None
         return None
 
@@ -208,97 +134,46 @@ class MusicCog(commands.Cog):
     def __init__(self, bot):
         self.bot = bot
         self.players = {}
-        self.locks = {}
 
     def get_player(self, guild_id):
         if guild_id not in self.players:
             self.players[guild_id] = MusicPlayer(guild_id)
         return self.players[guild_id]
 
-    def get_lock(self, guild_id):
-        if guild_id not in self.locks:
-            self.locks[guild_id] = asyncio.Lock()
-        return self.locks[guild_id]
-
-    async def ensure_voice(self, guild, channel):
-        """Kết nối hoặc chuyển voice an toàn, dọn client lỗi trước."""
-        vc = guild.voice_client
-
-        if vc is not None:
-            is_closing = getattr(vc, "is_closing", lambda: False)()
-            if not vc.is_connected() or is_closing:
-                try:
-                    await vc.disconnect(force=True)
-                except Exception:
-                    pass
-                vc = None
-
-        if vc is None:
-            last_err = None
-            for _ in range(2):
-                try:
-                    vc = await channel.connect(
-                        timeout=15.0,
-                        reconnect=True,
-                        self_deaf=True,
-                    )
-                    return vc
-                except Exception as e:
-                    last_err = e
-                    existing = guild.voice_client
-                    if existing:
-                        try:
-                            await existing.disconnect(force=True)
-                        except Exception:
-                            pass
-                    await asyncio.sleep(1)
-
-            raise last_err
-
-        if vc.channel != channel:
-            await vc.move_to(channel)
-
-        return vc
-
     def _after(self, guild, error=None):
         if error:
-            print(f"[ERROR] Playback error: {error}")
-
-        if self.bot.is_closed():
-            return
-
+            print(f"[ERROR] {error}")
         player = self.get_player(guild.id)
-        vc = guild.voice_client
-
-        if not vc or not vc.is_connected():
-            return
-
         source = player.next()
-        if source:
-            try:
-                vc.play(source, after=lambda e: self._after(guild, e))
-                if vc.source:
-                    vc.source.volume = player.volume
-            except Exception as e:
-                print(f"[ERROR] Cannot play next track: {e}")
-                player.current = None
-                self._after(guild)
+        if source and guild.voice_client and guild.voice_client.is_connected():
+            guild.voice_client.play(source, after=lambda e: self._after(guild, e))
+            guild.voice_client.source.volume = player.volume
 
-    @app_commands.command(name="play", description="Phát nhạc từ link hoặc tên bài")
-    @app_commands.describe(query="Link YouTube hoặc tên bài hát")
+    @app_commands.command(name="play", description="Phat nhac tu link hoac ten bai")
+    @app_commands.describe(query="Link YouTube hoac ten bai hat")
     async def play(self, interaction: discord.Interaction, query: str):
         await interaction.response.defer(thinking=True)
 
         if not interaction.user.voice or not interaction.user.voice.channel:
             return await interaction.followup.send(
-                embed=discord.Embed(
-                    description="Bạn cần vào kênh thoại trước!",
-                    color=0xFF4444,
-                )
+                embed=discord.Embed(description="Ban can vao kenh thoai truoc!", color=0xFF4444)
             )
 
         vc_channel = interaction.user.voice.channel
         guild = interaction.guild
+        vc = guild.voice_client
+
+        try:
+            if vc is None:
+                vc = await vc_channel.connect(timeout=15, reconnect=True)
+            elif vc.channel != vc_channel:
+                await vc.move_to(vc_channel)
+        except Exception as e:
+            return await interaction.followup.send(
+                embed=discord.Embed(description=f"Loi ket noi: {e}", color=0xFF4444)
+            )
+
+        player = self.get_player(guild.id)
 
         if not re.match(r"https?://", query):
             query = f"ytsearch:{query}"
@@ -307,159 +182,91 @@ class MusicCog(commands.Cog):
             sources = await YTDLSource.from_url(query, loop=self.bot.loop)
         except yt_dlp.utils.DownloadError as e:
             msg = str(e)
-
-            if "not available in your country" in msg or "available in Viet Nam" in msg:
-                tip = (
-                    "Video bị chặn theo vùng. Cần proxy/VPN đúng quốc gia "
-                    "(đặt biến môi trường YTDL_PROXY)."
-                )
-            elif "Requested format is not available" in msg:
-                tip = (
-                    "Không có định dạng audio khả dụng. Hãy cập nhật yt-dlp: "
-                    "`pip install -U yt-dlp` và thử lại."
-                )
-            elif "Sign in to confirm" in msg or "bot" in msg.lower():
-                tip = (
-                    "YouTube yêu cầu xác thực. Có thể thêm file `cookies.txt` "
-                    "đúng định dạng Netscape (tài khoản phụ)."
-                )
-            elif "403" in msg:
-                tip = (
-                    "Lỗi 403: YouTube chặn request. Thử link khác "
-                    "hoặc thêm cookies/proxy."
-                )
+            if "403" in msg:
+                tip = "Loi 403: YouTube chan. Thu dung link khac hoac them cookies.txt."
             elif "Private" in msg:
-                tip = "Video này đang ở chế độ riêng tư."
+                tip = "Video nay bi dat che do rieng tu."
             else:
-                tip = f"Không tải được: {msg[:200]}"
-
+                tip = f"Khong tai duoc: {msg[:200]}"
             return await interaction.followup.send(
                 embed=discord.Embed(description=tip, color=0xFF4444)
             )
         except Exception as e:
             return await interaction.followup.send(
-                embed=discord.Embed(description=f"Lỗi: {e}", color=0xFF4444)
+                embed=discord.Embed(description=f"Loi: {e}", color=0xFF4444)
             )
 
-        lock = self.get_lock(guild.id)
+        player.add(sources)
 
-        async with lock:
-            try:
-                vc = await self.ensure_voice(guild, vc_channel)
-            except Exception as e:
-                return await interaction.followup.send(
-                    embed=discord.Embed(
-                        description=f"Lỗi kết nối voice: {e}",
-                        color=0xFF4444,
-                    )
+        if not vc.is_playing() and not vc.is_paused():
+            source = player.next()
+            if source:
+                vc.play(source, after=lambda e: self._after(guild, e))
+                vc.source.volume = player.volume
+                embed = discord.Embed(
+                    title="Now Playing",
+                    description=f"[{source.title}]({source.url})",
+                    color=EMBED_COLOR,
                 )
+                embed.add_field(name="Duration", value=YTDLSource.fmt_dur(source.duration))
+                embed.add_field(name="Channel", value=source.uploader)
+                if source.thumbnail:
+                    embed.set_thumbnail(url=source.thumbnail)
+                embed.set_footer(text=f"Requested by {interaction.user.display_name}")
+                return await interaction.followup.send(embed=embed)
 
-            player = self.get_player(guild.id)
-            player.add(sources)
-
-            if not vc.is_playing() and not vc.is_paused():
-                source = player.next()
-                if source:
-                    try:
-                        vc.play(source, after=lambda e: self._after(guild, e))
-                        if vc.source:
-                            vc.source.volume = player.volume
-                    except Exception as e:
-                        return await interaction.followup.send(
-                            embed=discord.Embed(
-                                description=f"Lỗi phát nhạc: {e}",
-                                color=0xFF4444,
-                            )
-                        )
-
-                    embed = discord.Embed(
-                        title="Now Playing",
-                        description=f"[{source.title}]({source.url})",
-                        color=EMBED_COLOR,
-                    )
-                    embed.add_field(
-                        name="Duration",
-                        value=YTDLSource.fmt_dur(source.duration),
-                    )
-                    embed.add_field(name="Channel", value=source.uploader)
-                    if source.thumbnail:
-                        embed.set_thumbnail(url=source.thumbnail)
-                    embed.set_footer(
-                        text=f"Requested by {interaction.user.display_name}"
-                    )
-                    return await interaction.followup.send(embed=embed)
-
-            added = sources[0]
-            embed = discord.Embed(
-                title="Added to Queue",
-                description=f"[{added.title}]({added.url})",
-                color=EMBED_COLOR,
-            )
-            embed.add_field(
-                name="Duration",
-                value=YTDLSource.fmt_dur(added.duration),
-            )
-            embed.add_field(name="Position", value=f"#{len(player.queue)}")
-            if len(sources) > 1:
-                embed.add_field(
-                    name="Playlist",
-                    value=f"Added {len(sources)} tracks",
-                    inline=False,
-                )
-            if added.thumbnail:
-                embed.set_thumbnail(url=added.thumbnail)
-
-            await interaction.followup.send(embed=embed)
+        added = sources[0]
+        embed = discord.Embed(
+            title="Added to Queue",
+            description=f"[{added.title}]({added.url})",
+            color=EMBED_COLOR,
+        )
+        embed.add_field(name="Duration", value=YTDLSource.fmt_dur(added.duration))
+        embed.add_field(name="Position", value=f"#{len(player.queue)}")
+        if len(sources) > 1:
+            embed.add_field(name="Playlist", value=f"Added {len(sources)} tracks", inline=False)
+        if added.thumbnail:
+            embed.set_thumbnail(url=added.thumbnail)
+        await interaction.followup.send(embed=embed)
 
     @app_commands.command(name="join", description="Bot tham gia kênh thoại của bạn")
     async def join(self, interaction: discord.Interaction):
         if not interaction.user.voice or not interaction.user.voice.channel:
             return await interaction.response.send_message(
-                embed=discord.Embed(
-                    description="Bạn cần vào kênh thoại trước!",
-                    color=0xFF4444,
-                ),
-                ephemeral=True,
+                embed=discord.Embed(description="Bạn cần vào kênh thoại trước!", color=0xFF4444), ephemeral=True
             )
 
         vc_channel = interaction.user.voice.channel
         guild = interaction.guild
-        lock = self.get_lock(guild.id)
+        vc = guild.voice_client
 
-        await interaction.response.defer(ephemeral=True)
-
-        async with lock:
-            try:
-                vc = await self.ensure_voice(guild, vc_channel)
-                if vc.channel == vc_channel:
-                    await interaction.followup.send(
-                        embed=discord.Embed(
-                            description="✅ Bot đã tham gia kênh thoại!",
-                            color=EMBED_COLOR,
-                        ),
-                        ephemeral=True,
-                    )
-            except Exception as e:
-                await interaction.followup.send(
-                    embed=discord.Embed(
-                        description=f"Lỗi khi join: {e}",
-                        color=0xFF4444,
-                    ),
-                    ephemeral=True,
+        try:
+            if vc is None:
+                await vc_channel.connect(timeout=15, reconnect=True)
+                await interaction.response.send_message(
+                    embed=discord.Embed(description="✅ Bot đã tham gia kênh thoại!", color=EMBED_COLOR)
                 )
+            elif vc.channel != vc_channel:
+                await vc.move_to(vc_channel)
+                await interaction.response.send_message(
+                    embed=discord.Embed(description="✅ Bot đã chuyển sang kênh của bạn!", color=EMBED_COLOR)
+                )
+            else:
+                await interaction.response.send_message(
+                    embed=discord.Embed(description="Bot đã ở trong kênh thoại của bạn rồi.", color=EMBED_COLOR), ephemeral=True
+                )
+        except Exception as e:
+            await interaction.response.send_message(
+                embed=discord.Embed(description=f"Lỗi khi join: {e}", color=0xFF4444), ephemeral=True
+            )
 
-    @app_commands.command(name="loop", description="Bật/tắt lặp lại bài hiện tại")
+    @app_commands.command(name="loop", description="Bật/tắt lặp lại bài hiện tại (treo)")
     async def loop(self, interaction: discord.Interaction):
         player = self.get_player(interaction.guild.id)
         player.loop = not player.loop
         if player.loop:
             player.loop_queue = False
-
-        status = (
-            "✅ Đã bật **TREO** bài hiện tại"
-            if player.loop
-            else "❌ Đã tắt treo bài"
-        )
+        status = "✅ Đã bật **TREO** bài hiện tại" if player.loop else "❌ Đã tắt treo bài"
         await interaction.response.send_message(
             embed=discord.Embed(description=status, color=EMBED_COLOR)
         )
@@ -470,195 +277,115 @@ class MusicCog(commands.Cog):
         player.loop_queue = not player.loop_queue
         if player.loop_queue:
             player.loop = False
-
-        status = (
-            "✅ Đã bật **TREO HÀNG CHỜ**"
-            if player.loop_queue
-            else "❌ Đã tắt treo hàng chờ"
-        )
+        status = "✅ Đã bật **TREO HÀNG CHỜ**" if player.loop_queue else "❌ Đã tắt treo hàng chờ"
         await interaction.response.send_message(
             embed=discord.Embed(description=status, color=EMBED_COLOR)
         )
 
     @app_commands.command(name="skip", description="Bỏ qua bài hiện tại")
     async def skip(self, interaction: discord.Interaction):
-        guild = interaction.guild
-        lock = self.get_lock(guild.id)
-
-        async with lock:
-            vc = guild.voice_client
-            if not vc or not vc.is_connected() or not vc.is_playing():
-                return await interaction.response.send_message(
-                    embed=discord.Embed(
-                        description="Không có bài nào đang phát.",
-                        color=0xFF4444,
-                    ),
-                    ephemeral=True,
-                )
-            try:
-                vc.stop()
-            except Exception:
-                pass
-
+        vc = interaction.guild.voice_client
+        if not vc or not vc.is_playing():
+            return await interaction.response.send_message(
+                embed=discord.Embed(description="Khong co bai nao dang phat.", color=0xFF4444), ephemeral=True
+            )
+        vc.stop()
         await interaction.response.send_message(
             embed=discord.Embed(description="Skipped!", color=EMBED_COLOR)
         )
 
-    @app_commands.command(name="stop", description="Dừng nhạc và rời kênh")
+    @app_commands.command(name="stop", description="Dung nhac va roi kenh")
     async def stop(self, interaction: discord.Interaction):
-        guild = interaction.guild
-        lock = self.get_lock(guild.id)
-
-        async with lock:
-            player = self.get_player(guild.id)
-            player.clear()
-
-            vc = guild.voice_client
-            if vc:
-                try:
-                    if vc.is_playing() or vc.is_paused():
-                        vc.stop()
-                except Exception:
-                    pass
-                try:
-                    await vc.disconnect(force=True)
-                except Exception:
-                    pass
-
+        player = self.get_player(interaction.guild.id)
+        player.clear()
+        vc = interaction.guild.voice_client
+        if vc:
+            vc.stop()
+            await vc.disconnect()
         await interaction.response.send_message(
-            embed=discord.Embed(
-                description="Stopped and left voice channel.",
-                color=EMBED_COLOR,
-            )
+            embed=discord.Embed(description="Stopped and left voice channel.", color=EMBED_COLOR)
         )
 
-    @app_commands.command(name="pause", description="Tạm dừng nhạc")
+    @app_commands.command(name="pause", description="Tam dung nhac")
     async def pause(self, interaction: discord.Interaction):
         vc = interaction.guild.voice_client
-        if vc and vc.is_connected() and vc.is_playing():
-            try:
-                vc.pause()
-            except Exception:
-                pass
+        if vc and vc.is_playing():
+            vc.pause()
             await interaction.response.send_message(
                 embed=discord.Embed(description="Paused.", color=EMBED_COLOR)
             )
         else:
             await interaction.response.send_message(
-                embed=discord.Embed(
-                    description="Không có gì đang phát.",
-                    color=0xFF4444,
-                ),
-                ephemeral=True,
+                embed=discord.Embed(description="Khong co gi dang phat.", color=0xFF4444), ephemeral=True
             )
 
-    @app_commands.command(name="resume", description="Tiếp tục phát nhạc")
+    @app_commands.command(name="resume", description="Tiep tuc phat nhac")
     async def resume(self, interaction: discord.Interaction):
         vc = interaction.guild.voice_client
-        if vc and vc.is_connected() and vc.is_paused():
-            try:
-                vc.resume()
-            except Exception:
-                pass
+        if vc and vc.is_paused():
+            vc.resume()
             await interaction.response.send_message(
                 embed=discord.Embed(description="Resumed!", color=EMBED_COLOR)
             )
         else:
             await interaction.response.send_message(
-                embed=discord.Embed(
-                    description="Bot không đang tạm dừng.",
-                    color=0xFF4444,
-                ),
-                ephemeral=True,
+                embed=discord.Embed(description="Bot khong dang tam dung.", color=0xFF4444), ephemeral=True
             )
 
-    @app_commands.command(name="queue", description="Xem hàng chờ")
+    @app_commands.command(name="queue", description="Xem hang cho")
     async def queue_cmd(self, interaction: discord.Interaction):
         player = self.get_player(interaction.guild.id)
         embed = discord.Embed(title="Queue", color=EMBED_COLOR)
-
         if player.current:
             loop_status = ""
             if player.loop:
                 loop_status = " | 🔁 Treo bài"
             elif player.loop_queue:
                 loop_status = " | 🔁 Treo hàng chờ"
-
             embed.add_field(
                 name="Now Playing",
-                value=(
-                    f"[{player.current.title}]({player.current.url}) "
-                    f"`{YTDLSource.fmt_dur(player.current.duration)}`{loop_status}"
-                ),
+                value=f"[{player.current.title}]({player.current.url}) `{YTDLSource.fmt_dur(player.current.duration)}`{loop_status}",
                 inline=False,
             )
-
         if player.queue:
             lines = []
             for i, s in enumerate(list(player.queue)[:15], 1):
-                lines.append(
-                    f"`{i}.` [{s.title}]({s.url}) "
-                    f"`{YTDLSource.fmt_dur(s.duration)}`"
-                )
+                lines.append(f"`{i}.` [{s.title}]({s.url}) `{YTDLSource.fmt_dur(s.duration)}`")
             if len(player.queue) > 15:
                 lines.append(f"...and {len(player.queue) - 15} more")
             embed.add_field(name="Up Next", value="\n".join(lines), inline=False)
-
         if not player.current and not player.queue:
             embed.description = "Queue is empty."
-
         await interaction.response.send_message(embed=embed)
 
-    @app_commands.command(name="volume", description="Điều chỉnh âm lượng (0-200)")
-    @app_commands.describe(level="Âm lượng từ 0 đến 200")
+    @app_commands.command(name="volume", description="Dieu chinh am luong (0-200)")
+    @app_commands.describe(level="Am luong tu 0 den 200")
     async def volume(self, interaction: discord.Interaction, level: int):
         if not (0 <= level <= 200):
             return await interaction.response.send_message(
-                embed=discord.Embed(
-                    description="Âm lượng phải từ 0 đến 200.",
-                    color=0xFF4444,
-                ),
-                ephemeral=True,
+                embed=discord.Embed(description="Am luong phai tu 0 den 200.", color=0xFF4444), ephemeral=True
             )
-
         player = self.get_player(interaction.guild.id)
         player.volume = level / 100
-
         vc = interaction.guild.voice_client
         if vc and vc.source:
-            try:
-                vc.source.volume = player.volume
-            except Exception:
-                pass
-
+            vc.source.volume = player.volume
         await interaction.response.send_message(
-            embed=discord.Embed(
-                description=f"Volume set to {level}%",
-                color=EMBED_COLOR,
-            )
+            embed=discord.Embed(description=f"Volume set to {level}%", color=EMBED_COLOR)
         )
 
-    @app_commands.command(name="nowplaying", description="Xem bài đang phát")
+    @app_commands.command(name="nowplaying", description="Xem bai dang phat")
     async def nowplaying(self, interaction: discord.Interaction):
         player = self.get_player(interaction.guild.id)
         if not player.current:
             return await interaction.response.send_message(
-                embed=discord.Embed(
-                    description="Không có bài nào đang phát.",
-                    color=0xFF4444,
-                ),
-                ephemeral=True,
+                embed=discord.Embed(description="Khong co bai nao dang phat.", color=0xFF4444), ephemeral=True
             )
-
         s = player.current
-        embed = discord.Embed(
-            title="Now Playing",
-            description=f"[{s.title}]({s.url})",
-            color=EMBED_COLOR,
-        )
+        embed = discord.Embed(title="Now Playing", description=f"[{s.title}]({s.url})", color=EMBED_COLOR)
         embed.add_field(name="Duration", value=YTDLSource.fmt_dur(s.duration))
         embed.add_field(name="Channel", value=s.uploader)
-
+        
         loop_status = ""
         if player.loop:
             loop_status = "🔁 **Treo bài hiện tại**"
@@ -666,38 +393,19 @@ class MusicCog(commands.Cog):
             loop_status = "🔁 **Treo toàn bộ hàng chờ**"
         if loop_status:
             embed.add_field(name="Loop", value=loop_status, inline=False)
-
+            
         if s.thumbnail:
             embed.set_thumbnail(url=s.thumbnail)
-
         await interaction.response.send_message(embed=embed)
 
-    @app_commands.command(name="leave", description="Bot rời kênh thoại")
+    @app_commands.command(name="leave", description="Bot roi kenh thoai")
     async def leave(self, interaction: discord.Interaction):
-        guild = interaction.guild
-        lock = self.get_lock(guild.id)
-
-        async with lock:
-            player = self.get_player(guild.id)
-            player.clear()
-
-            vc = guild.voice_client
-            if vc:
-                try:
-                    if vc.is_playing() or vc.is_paused():
-                        vc.stop()
-                except Exception:
-                    pass
-                try:
-                    await vc.disconnect(force=True)
-                except Exception:
-                    pass
-
+        vc = interaction.guild.voice_client
+        if vc:
+            self.get_player(interaction.guild.id).clear()
+            await vc.disconnect()
         await interaction.response.send_message(
-            embed=discord.Embed(
-                description="Left voice channel.",
-                color=EMBED_COLOR,
-            )
+            embed=discord.Embed(description="Left voice channel.", color=EMBED_COLOR)
         )
 
 
@@ -705,48 +413,27 @@ intents = discord.Intents.default()
 intents.message_content = True
 intents.voice_states = True
 
-
-class MusicBot(commands.Bot):
-    async def setup_hook(self):
-        await self.add_cog(MusicCog(self))
-        try:
-            synced = await self.tree.sync()
-            print(f"[OK] Synced {len(synced)} commands.")
-        except Exception as e:
-            print(f"[ERROR] Sync failed: {e}")
-            traceback.print_exc()
-
-
-bot = MusicBot(command_prefix=COMMAND_PREFIX, intents=intents)
+bot = commands.Bot(command_prefix=COMMAND_PREFIX, intents=intents)
 
 
 @bot.event
 async def on_ready():
     print(f"[OK] Bot online: {bot.user}")
+    try:
+        await bot.add_cog(MusicCog(bot))
+        synced = await bot.tree.sync()
+        print(f"[OK] Synced {len(synced)} commands.")
+    except Exception as e:
+        print(f"[ERROR] Sync failed: {e}")
+        traceback.print_exc()
+
     await bot.change_presence(
-        activity=discord.Activity(
-            type=discord.ActivityType.listening,
-            name=BOT_STATUS,
-        )
+        activity=discord.Activity(type=discord.ActivityType.listening, name=BOT_STATUS)
     )
-
-
-@bot.event
-async def on_voice_state_update(member, before, after):
-    if member.id != bot.user.id:
-        return
-
-    # Bot bị ngắt khỏi voice hoặc bị kick khỏi kênh
-    if after.channel is None and member.guild:
-        cog = bot.get_cog("MusicCog")
-        if cog:
-            player = cog.players.get(member.guild.id)
-            if player:
-                player.clear()
 
 
 if __name__ == "__main__":
     if not BOT_TOKEN:
-        print("[ERROR] Điền DISCORD_TOKEN vào file .env trước!")
+        print("[ERROR] Dien DISCORD_TOKEN vao file .env truoc!")
         exit(1)
     bot.run(BOT_TOKEN)
